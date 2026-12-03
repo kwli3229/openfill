@@ -82,9 +82,9 @@ Tested with PhotoCraft 0.16.0 on a MacBook Air M3, 16 GB, macOS 14.7.
 2. Install Python 3.10 or newer from [python.org](https://www.python.org/downloads/macos/), which includes Tk, then run `python3 -m pip install Pillow`. You can instead use your existing ComfyUI Python with Pillow; Tk is optional. See [using ComfyUI's Python](#use-comfyuis-python).
 3. Set up ComfyUI using the [Mac engine steps](https://github.com/beckettharriman/openfill/blob/main/docs/install.md#macos), or use your existing ComfyUI and models.
 4. Download [openfill-photocraft-0.2.7.zip](https://github.com/beckettharriman/openfill/releases/download/photocraft-v0.2.7/openfill-photocraft-0.2.7.zip), unzip it, and run `sh install.sh` from the unzipped `openfill-photocraft-0.2.7` folder.
-5. Open `~/Applications/PhotoCraft with OpenFill.app`. In the gear menu, Engine lets you choose your ComfyUI folder; Models lists LaMa and DreamShaper 8.
+5. Open `/Applications/PhotoCraft with OpenFill.app`. In the gear menu, Engine lets you choose your ComfyUI folder; Models lists LaMa and DreamShaper 8.
 
-The panel floats independently; following PhotoCraft when it moves or minimizes is Windows-only. To remove OpenFill, open `~/Applications/Uninstall OpenFill for PhotoCraft.app`, or run `sh install.sh --uninstall`. PhotoCraft, settings and models stay.
+The panel floats independently; following PhotoCraft when it moves or minimizes is Windows-only. To remove OpenFill, open `/Applications/Uninstall OpenFill for PhotoCraft.app`, or run `sh install.sh --uninstall`. PhotoCraft, settings and models stay.
 
 ## Using it
 
@@ -173,4 +173,6 @@ Tests: `python -m unittest photocraft/tests/test_companion.py` (no PhotoCraft ne
 
 OpenFill for PhotoCraft is Apache-2.0 (see `LICENSE`). It runs on [ComfyUI](https://github.com/comfyanonymous/ComfyUI), [comfyui-inpaint-nodes](https://github.com/Acly/comfyui-inpaint-nodes) by Acly (LaMa, MAT and the Fooocus inpaint patch) and [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF) by city96 (the FLUX and Qwen GGUF files), which OpenFill adds to ComfyUI when a model needs them. The models belong to their authors under the licenses above. PhotoCraft is by its own authors; OpenFill is not affiliated with it.
 
-The installer adds **Uninstall OpenFill for PhotoCraft** to the Windows Start menu, Linux app menu and macOS `~/Applications`. Open it and confirm; PhotoCraft, settings and models stay. The Mac installer and command-line uninstall passed on an M3; the confirmation dialog still needs a hands-on check.
+The installer adds **Uninstall OpenFill for PhotoCraft** to the Windows Start menu, Linux app menu and macOS `/Applications`. Open it and confirm; PhotoCraft, settings and models stay. The Mac installer and command-line uninstall passed on an M3; the confirmation dialog still needs a hands-on check.
+
+The macOS installer creates **PhotoCraft with OpenFill**, **Install OpenFill for PhotoCraft** (reinstall the current installed build), and **Uninstall OpenFill for PhotoCraft** in `/Applications`, using PhotoCraft’s icon when available. Write access to `/Applications` is required. The companion launcher sets `PHOTOCRAFT_NO_SYSTEM_FONTS=1`, so PhotoCraft uses bundled fonts and skips loading installed system fonts; text using other fonts may render differently. Fully quit PhotoCraft before using the launcher to apply this option. Legacy OpenFill shortcuts in `~/Applications` are removed during installation. Settings and models remain per-user.

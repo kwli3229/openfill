@@ -1996,6 +1996,15 @@ class MacInstallTests(unittest.TestCase):
                 self.assertEqual(install.install_mac(str(python)), 0)
                 info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
                 self.assertEqual(info["CFBundleIdentifier"], install.MAC_BUNDLE_ID)
+                self.assertIn(
+                    "export PHOTOCRAFT_NO_SYSTEM_FONTS=1", (bundle / "Contents/MacOS/openfill-photocraft").read_text()
+                )
+                install_bundle = install.mac_install_app()
+                installer_info = plistlib.loads((install_bundle / "Contents/Info.plist").read_bytes())
+                self.assertEqual(installer_info["CFBundleIdentifier"], install.MAC_BUNDLE_ID + ".install")
+                self.assertIn(
+                    "-m openfill_photocraft.install", (install_bundle / "Contents/MacOS/openfill-install").read_text()
+                )
                 if os.name != "nt":  # Windows cannot execute a Unix shell launcher.
                     subprocess.run([str(bundle / "Contents/MacOS/openfill-photocraft"), "a picture.png"], check=True)
                     self.assertEqual(output.read_text().splitlines(), ["-m", "openfill_photocraft", "a picture.png"])
@@ -2010,6 +2019,7 @@ class MacInstallTests(unittest.TestCase):
                     )
                 install.uninstall_mac()
                 self.assertFalse(remove_bundle.exists())
+                self.assertFalse(install_bundle.exists())
                 self.assertFalse(bundle.exists())
                 self.assertFalse((home / "app").exists())
                 self.assertEqual(config.read_text(), "keep settings")
