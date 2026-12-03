@@ -487,9 +487,6 @@ def install_mac(python: str) -> int:
         print(f"{uninstaller} already exists and is not an OpenFill launcher. Rename it first.")
         return 1
     installer = mac_install_app()
-    if installer.exists() and not owns_mac_app(installer):
-        print(f"{installer} already exists and is not an OpenFill launcher. Rename it first.")
-        return 1
     # Fail before replacing the installed code when Applications is not writable.
     bundle.parent.mkdir(parents=True, exist_ok=True)
     if not os.access(bundle.parent, os.W_OK):
@@ -537,28 +534,9 @@ def install_mac(python: str) -> int:
         CFBundleExecutable=uninstall_executable.name,
     )
     (uninstall_contents / "Info.plist").write_bytes(plistlib.dumps(info))
-    installer_contents = installer / "Contents"
-    installer_executable = installer_contents / "MacOS" / "openfill-install"
-    installer_executable.parent.mkdir(parents=True, exist_ok=True)
-    installer_executable.write_text(
-        "#!/bin/sh\n"
-        f"export PYTHONPATH={shlex.quote(str(app))}\n"
-        f"if {mac_python_command(python)} -m openfill_photocraft.install; then\n"
-        '  /usr/bin/osascript -e \'display dialog "OpenFill installed in /Applications." buttons {"OK"}\'\n'
-        "else\n"
-        '  /usr/bin/osascript -e \'display dialog "Installation failed. Run install.sh in Terminal for details." buttons {"OK"}\'\n'
-        "  exit 1\n"
-        "fi\n",
-        encoding="utf-8",
-    )
-    installer_executable.chmod(0o755)
-    info.update(
-        CFBundleIdentifier=MAC_BUNDLE_ID + ".install",
-        CFBundleName="Install OpenFill for PhotoCraft",
-        CFBundleExecutable=installer_executable.name,
-    )
-    (installer_contents / "Info.plist").write_bytes(plistlib.dumps(info))
-    # Use the installed PhotoCraft artwork for all three companion shortcuts.
+    if owns_mac_app(installer):
+        shutil.rmtree(installer)
+    # Use the installed PhotoCraft artwork for both companion shortcuts.
     photocraft_contents = Path(found[0]).parent.parent
     try:
         original = plistlib.loads((photocraft_contents / "Info.plist").read_bytes())
@@ -567,7 +545,7 @@ def install_mac(python: str) -> int:
         if not icon.suffix:
             icon = icon.with_suffix(".icns")
         if icon.is_file():
-            for target in (bundle, installer, uninstaller):
+            for target in (bundle, uninstaller):
                 resources = target / "Contents/Resources"
                 resources.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(icon, resources / "PhotoCraft.icns")
@@ -584,7 +562,7 @@ def install_mac(python: str) -> int:
             old = legacy / target.name
             if owns_mac_app(old):
                 shutil.rmtree(old)
-    print(f"Open {bundle}. To reinstall, open {installer}. To remove OpenFill, open {uninstaller}.")
+    print(f"Open {bundle}. To remove OpenFill, open {uninstaller}.")
     return 0
 
 

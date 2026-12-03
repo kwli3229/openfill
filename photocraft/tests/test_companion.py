@@ -2000,11 +2000,7 @@ class MacInstallTests(unittest.TestCase):
                     "export PHOTOCRAFT_NO_SYSTEM_FONTS=1", (bundle / "Contents/MacOS/openfill-photocraft").read_text()
                 )
                 install_bundle = install.mac_install_app()
-                installer_info = plistlib.loads((install_bundle / "Contents/Info.plist").read_bytes())
-                self.assertEqual(installer_info["CFBundleIdentifier"], install.MAC_BUNDLE_ID + ".install")
-                self.assertIn(
-                    "-m openfill_photocraft.install", (install_bundle / "Contents/MacOS/openfill-install").read_text()
-                )
+                self.assertFalse(install_bundle.exists())
                 if os.name != "nt":  # Windows cannot execute a Unix shell launcher.
                     subprocess.run([str(bundle / "Contents/MacOS/openfill-photocraft"), "a picture.png"], check=True)
                     self.assertEqual(output.read_text().splitlines(), ["-m", "openfill_photocraft", "a picture.png"])
