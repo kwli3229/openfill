@@ -146,6 +146,8 @@ class Api:
         out = {k: getattr(s, k) for k in EDITABLE}
         out["shared_models"] = shared_models.display(s.shared_models)  # one line for the text field
         # the key itself never leaves the settings file: only whether one is saved, and for what
+        out["cloud_profiles"] = s.cloud_profile_list()
+        out["cloud_profile_id"] = s.cloud_profile_id
         out["cloud_key_saved"] = s.cloud_key_saved  # one from the environment is cloud_key_env, not "Saved."
         out["cloud_key_elsewhere"] = bool(s.cloud_api_key) and not s.cloud_key_usable
         out["cloud_key_for"] = s.cloud_key_for
@@ -194,12 +196,64 @@ class Api:
         if path == "/api/models/token":
             app.save_token(str(body.get("token", "")))
             return {"ok": True}
+        if path == "/api/cloud/profiles":
+            from copy import deepcopy
+
+            from openfill.config import time_limit_problem
+
+            if "expected_profile_id" in body and body["expected_profile_id"] != app.settings.cloud_profile_id:
+                raise ValueError("Cloud profile changed; refresh settings before saving.")
+            if svc.busy():
+                raise ValueError("Wait for the current job before changing cloud profiles.")
+            trial = deepcopy(app.settings)
+            action = body.get("action")
+            profile_id = body.get("id", "")
+            if not isinstance(profile_id, str):
+                raise ValueError("Profile ID must be text.")
+            if action == "save":
+                for key in ("cloud_provider", "cloud_url", "cloud_model", "cloud_mask_mode", "cloud_api_key"):
+                    if key in body and not isinstance(body[key], str):
+                        raise ValueError(f"{key} must be text.")
+                    if key in CHOICES and key in body and body[key] not in CHOICES[key]():
+                        raise ValueError(f"Invalid {key}.")
+                if "request_timeout" in body:
+                    value = body["request_timeout"]
+                    if isinstance(value, bool) or not isinstance(value, (int, str)):
+                        raise ValueError("Time limit must be an integer.")
+                    trial.request_timeout = int(value)
+                    problem = time_limit_problem(trial.request_timeout)
+                    if problem:
+                        raise ValueError(problem)
+                trial.set_cloud(
+                    body.get("cloud_provider", trial.cloud_provider),
+                    body.get("cloud_url", trial.cloud_url),
+                    body.get("cloud_model", trial.cloud_model),
+                    body.get("cloud_api_key", ""),
+                    body.get("cloud_mask_mode", trial.cloud_mask_mode),
+                )
+                trial.save_cloud_profile(body.get("name"), profile_id)
+            elif action == "activate":
+                trial.activate_cloud_profile(profile_id)
+            elif action == "duplicate":
+                trial.duplicate_cloud_profile(profile_id, body.get("name"))
+            elif action == "delete":
+                trial.delete_cloud_profile(profile_id)
+            else:
+                raise ValueError("Unknown cloud profile action.")
+            if trial.uses_cloud and not trial.cloud_key_usable:
+                raise ValueError(trial.cloud_key_problem() or "Paste your API key for the cloud service first.")
+            trial.save(app.paths.config)
+            app.settings.__dict__.update(trial.__dict__)
+            app.reload_settings()
+            return self.settings()
         if path == "/api/settings":
             from dataclasses import replace
 
             from openfill import catalog as cat
             from openfill import shared_models
 
+            if "cloud_profile_id" in body and body["cloud_profile_id"] != app.settings.cloud_profile_id:
+                raise ValueError("Cloud profile changed; refresh settings before saving.")
             for key, allowed in CHOICES.items():
                 if key in body and str(body[key]) not in allowed():
                     raise ValueError(f"'{body[key]}' is not a choice for {key}.")
@@ -233,8 +287,8 @@ class Api:
                 new_root = cat.default_models_root(trial.comfy_dir) if new_comfy and trial.comfy_dir else None
                 shared = app.check_shared_models(shared, new_root)
             trial.take_pairing_code()  # a pasted Remote GPU pairing line: the code goes into remote_token
+            trial.save(app.paths.config)
             app.settings.__dict__.update(trial.__dict__)
-            app.settings.save(app.paths.config)
             app.reload_settings()
             if shared is not None and shared_models.parse(shared) != shared_models.parse(app.settings.shared_models):
                 app.set_shared_models(shared)  # saves, writes the yaml, rescans; the engine picks it up when idle

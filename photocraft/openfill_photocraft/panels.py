@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from . import about, ui
@@ -149,6 +150,12 @@ class GearView(tk.Frame):
 
     def save(self) -> None:
         app = self.bar.service.app
+        if hasattr(app.settings, "cloud_profile_list"):
+            if self.bar.service.busy():
+                self.say("Wait for the current job to finish before changing settings.", BAD)
+                return
+            if not self.engine._cloud_profile_current():
+                return
         try:
             values = self.values()
         except ValueError as err:
@@ -461,6 +468,7 @@ class EngineView(tk.Frame):
         self.bar = bar
         self.loaded_backend = ""  # what the switch showed when the settings were loaded
         self.loaded_cloud: dict[str, str] = {}  # and the cloud fields
+        self.loaded_cloud_profile_id = ""
         from openfill.config import BACKENDS
 
         choices = [(b.id, b.short or b.label) for b in BACKENDS if b.photocraft]
@@ -497,6 +505,23 @@ class EngineView(tk.Frame):
         from openfill import ui_text
 
         ui.small(parent, f"{ui_text.CLOUD_INTRO} {ui_text.CLOUD_WHEN}").pack(fill="x", pady=ui.px((12, 0)))
+        if hasattr(self.bar.service.app.settings, "cloud_profile_list"):
+            from tkinter import ttk
+
+            box = ui.frame(parent)
+            ui.caption(box, "Saved cloud profile").pack(anchor="w")
+            self.cloud_profile = ttk.Combobox(box, state="readonly")
+            self.cloud_profile.pack(fill="x", pady=ui.px((6, 0)))
+            self.cloud_profile.bind("<<ComboboxSelected>>", self._cloud_profile_picked)
+            row = ui.frame(box)
+            row.pack(anchor="w", pady=ui.px((8, 0)))
+            for i, (label, action) in enumerate(
+                (("Add", "add"), ("Save", "save"), ("Duplicate", "duplicate"), ("Remove", "remove"))
+            ):
+                ui.Button(row, label, lambda action=action: self._cloud_profile_action(action)).pack(
+                    side="left", padx=ui.px((8 if i else 0, 0))
+                )
+            box.pack(fill="x", pady=ui.px((12, 0)))
         box, self.provider = field(
             parent,
             "Service",
@@ -530,6 +555,115 @@ class EngineView(tk.Frame):
         self.note.pack(fill="x", pady=ui.px((12, 0)))
         ui.small(parent, ui_text.CLOUD_COST).pack(fill="x", pady=ui.px((6, 0)))
         self.url.entry.bind("<KeyRelease>", lambda _e: self._cloud_changed(), add="+")
+
+    def _cloud_profile_current(self) -> bool:
+        """Reject an old form after another settings surface changes the active profile."""
+        settings = self.bar.service.app.settings
+        if getattr(self, "loaded_cloud_profile_id", "") == getattr(settings, "cloud_profile_id", ""):
+            return True
+        self.load_backend(settings)
+        self.say("The cloud profile changed elsewhere. Its settings have been reloaded; try again.", BAD)
+        return False
+
+    def _cloud_profile_picked(self, _event: object = None) -> None:
+        index = self.cloud_profile.current()
+        if index >= 0:
+            self._cloud_profile_action("activate", self._cloud_profiles[index]["id"])
+
+    def _cloud_profile_action(self, action: str, profile_id: str = "") -> None:
+        from tkinter import messagebox, simpledialog
+
+        from openfill.config import time_limit_problem
+
+        app = self.bar.service.app
+        if self.bar.service.busy():
+            self._load_cloud_profiles(app.settings)
+            self.say("Wait for the current job to finish before changing cloud profiles.", BAD)
+            return
+        if not self._cloud_profile_current():
+            return
+        active = app.settings.cloud_profile_id
+        name = ""
+        if action in ("add", "save", "duplicate"):
+            current_name = next((p["name"] for p in self._cloud_profiles if p["id"] == active), "Cloud")
+            name = simpledialog.askstring(
+                "Add cloud profile" if action == "add" else "Cloud profile name",
+                "Profile name:",
+                initialvalue=""
+                if action == "add"
+                else (f"{current_name} copy" if action == "duplicate" else current_name),
+                parent=self.bar.root,
+            )
+            if name is None:
+                return
+            name = name.strip()
+            if not name:
+                self.say("Enter a name for the cloud profile.", BAD)
+                return
+        if action == "remove" and not messagebox.askyesno(
+            "Remove cloud profile", "Remove this saved server and its saved credentials?", parent=self.bar.root
+        ):
+            return
+        # A modal name dialog can let browser or generation events run. Check again before saving.
+        if self.bar.service.busy():
+            self.say("Wait for the current job to finish before changing cloud profiles.", BAD)
+            return
+        if not self._cloud_profile_current():
+            return
+        try:
+            trial = deepcopy(app.settings)
+            if action in ("add", "save"):
+                raw_timeout = self.timeout.get()
+                try:
+                    timeout = int(raw_timeout)
+                except ValueError as err:
+                    raise ValueError(f"Time limit: {raw_timeout!r} is not a number.") from err
+                problem = time_limit_problem(timeout)
+                if problem:
+                    raise ValueError(problem)
+                _, cloud = self.backend_values()
+                trial.set_cloud(
+                    cloud["cloud_provider"],
+                    cloud["cloud_url"],
+                    cloud["cloud_model"],
+                    cloud["cloud_api_key"],
+                    cloud["cloud_mask_mode"],
+                )
+                trial.request_timeout = timeout
+                saved_id = trial.save_cloud_profile(name, active if action == "save" else "")
+                if trial.cloud_profile_id != saved_id:
+                    trial.activate_cloud_profile(saved_id)
+            elif action == "activate":
+                trial.activate_cloud_profile(profile_id)
+            elif action == "duplicate":
+                saved_id = trial.duplicate_cloud_profile(active, name)
+                if trial.cloud_profile_id != saved_id:
+                    trial.activate_cloud_profile(saved_id)
+            elif action == "remove":
+                trial.delete_cloud_profile(active)
+            if trial.uses_cloud and not trial.cloud_key_usable:
+                raise ValueError(trial.cloud_key_problem() or "Paste your API key for the cloud service first.")
+            trial.save(app.paths.config)
+            app.settings.__dict__.update(trial.__dict__)
+            app.reload_settings()
+            self.load_backend(app.settings)
+            self.bar.service.engine = ""
+            self.bar.refresher.wake.set()
+            self.say("Cloud profile saved." if action in ("add", "save", "duplicate") else "Cloud profile updated.", OK)
+        except Exception as err:  # noqa: BLE001 - keep the form and show the settings error
+            self._load_cloud_profiles(app.settings)
+            self.say(photocraft_text(str(err)), BAD)
+
+    def _load_cloud_profiles(self, settings) -> None:
+        if not hasattr(settings, "cloud_profile_list") or not hasattr(self, "cloud_profile"):
+            return
+        self._cloud_profiles = settings.cloud_profile_list()
+        self.cloud_profile.configure(values=[p["name"] for p in self._cloud_profiles])
+        selected = next((i for i, p in enumerate(self._cloud_profiles) if p["id"] == settings.cloud_profile_id), None)
+        if selected is not None:
+            self.cloud_profile.current(selected)
+        else:
+            self.cloud_profile.set("")
 
     def _cloud_changed(self, _key: object = None) -> None:
         from openfill import ui_text
@@ -596,6 +730,10 @@ class EngineView(tk.Frame):
         box.pack(fill="x", pady=ui.px((12, 0)))
 
     def load_backend(self, settings) -> None:
+        self._load_cloud_profiles(settings)
+        self.loaded_cloud_profile_id = getattr(settings, "cloud_profile_id", "")
+        if hasattr(settings, "request_timeout"):
+            self.timeout.set(str(settings.request_timeout))
         backend = settings.backend if settings.backend in ("comfyui", "remote", "cloud") else "comfyui"
         self.provider.set(
             settings.cloud_provider if settings.cloud_provider in ("openrouter", "openai", "gemini") else "openrouter"

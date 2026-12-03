@@ -574,6 +574,10 @@ class ErrorTests(CloudTestCase):
         self.assertEqual(url_problem("http://192.168.1.20:4000/v1"), "")
         self.assertEqual(url_problem("http://[::1]:4000/v1"), "")
         self.assertEqual(url_problem("http://localhost:4000/v1", resolve=True), "")
+        for address in ("100.64.0.0", "100.64.235.68", "100.127.255.255", "[fd7a:115c:a1e0::1]"):
+            self.assertEqual(url_problem(f"http://{address}:3333/v1"), "")
+        for address in ("100.63.255.255", "100.128.0.0"):
+            self.assertIn("unencrypted", url_problem(f"http://{address}:3333/v1"))
         # names are trusted only when every address they resolve to is local, checked at request time
         from unittest import mock
 
@@ -595,6 +599,11 @@ class ErrorTests(CloudTestCase):
                 self.assertIn("unencrypted", url_problem(url, resolve=True))
             with lookup(["10.0.0.5", "fd00::5"]):
                 self.assertEqual(url_problem(url, resolve=True), "")
+        for host in ("ymarch", "images.example-tailnet.ts.net"):
+            with lookup(["100.64.235.68", "fd7a:115c:a1e0::1"]):
+                self.assertEqual(url_problem(f"http://{host}:3333/v1", resolve=True), "")
+            with lookup(["100.64.235.68", "8.8.8.8"]):
+                self.assertIn("unencrypted", url_problem(f"http://{host}:3333/v1", resolve=True))
         self.assertIn("unencrypted", url_problem("http://example.com/v1"))
         self.assertIn("unencrypted", url_problem("http://8.8.8.8/v1"))
         self.assertIn("not a web address", url_problem("openrouter.ai"))

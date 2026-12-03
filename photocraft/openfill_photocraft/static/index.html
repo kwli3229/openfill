@@ -186,6 +186,9 @@ input[type=range]{width:100%;accent-color:var(--accent)}
       <div class="field"><span class="label">Where images are made</span><select id="s-backend" aria-label="Where images are made"><option value="comfyui">This computer</option><option value="remote">Remote GPU</option><option value="cloud">Cloud service (paid, sends your image online)</option></select></div>
       <div class="stack" id="cloud-fields" style="gap:12px" hidden>
         <div class="small">Optional. Runs Fill, Remove, Expand and Create on a paid online service instead of this computer. Nothing is sent until you press Generate, and nothing is ever sent while This computer is picked.</div>
+        <div class="field"><span class="label">Saved server</span><select id="cloud-profile" aria-label="Saved cloud server"></select></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="profile-add">Add</button><button class="btn" id="profile-save">Save profile</button><button class="btn" id="profile-duplicate">Duplicate</button><button class="btn" id="profile-remove">Remove</button></div>
+        <div class="small">Switching servers uses saved settings. Save profile to keep changes to this form; Add creates a server from the form.</div>
         <div class="field"><span class="label">Service</span><select id="s-cloud_provider" aria-label="Cloud service"><option value="openrouter">OpenRouter</option><option value="openai">OpenAI-compatible (OpenAI, LiteLLM, ...)</option><option value="gemini">Google Gemini</option></select></div>
         <div class="field"><span class="label">API key</span><input id="cloud-key" type="password" autocomplete="off" aria-label="API key"><span class="small" id="cloud-key-hint">Kept only in OpenFill's settings file on this computer, readable by you alone.</span></div>
         <div class="field"><span class="label">Model</span><input id="s-cloud_model" type="text" aria-label="Cloud model"></div>
@@ -429,8 +432,10 @@ $("save-token").onclick=async()=>{try{await post("/api/models/token",{token:$("t
 async function loadSettings(){const s=await get("/api/settings");for(const[k,v]of Object.entries(s)){const el=$("s-"+k);if(!el)continue;if(el.type==="checkbox")el.checked=!!v;else el.value=String(v)}
   $("custom-found").textContent=s.custom_workflow_found||"";if(s.custom_workflow)$("gen-advanced").open=true;
   $("cloud-key").value="";
+  const profiles=$("cloud-profile");profiles.replaceChildren();for(const p of s.cloud_profiles||[]){const option=document.createElement("option");option.value=p.id;option.textContent=p.name;profiles.appendChild(option)}profiles.value=s.cloud_profile_id||"";
+  $("profile-remove").disabled=profiles.options.length<=1;
   cloudMeta={key_saved:!!s.cloud_key_saved,key_elsewhere:!!s.cloud_key_elsewhere,key_env:s.cloud_key_env||"",key_session:!!s.cloud_key_session};
-  loaded={backend:s.backend,cloud_provider:s.cloud_provider,cloud_url:s.cloud_url,cloud_model:s.cloud_model};cloudFields()}
+  loaded={backend:s.backend,cloud_provider:s.cloud_provider,cloud_url:s.cloud_url,cloud_model:s.cloud_model,cloud_mask_mode:s.cloud_mask_mode,request_timeout:s.request_timeout,cloud_profile_id:s.cloud_profile_id};cloudFields()}
 // The cloud fields show only while the cloud is picked; the note says where pictures go.
 function cloudFields(){const on=$("s-backend").value==="cloud";$("cloud-fields").hidden=!on;const rf=$("remote-fields");if(rf)rf.hidden=$("s-backend").value!=="remote";
   const p=$("s-cloud_provider").value,u=$("s-cloud_url").value.trim();
@@ -452,10 +457,29 @@ function cloudFields(){const on=$("s-backend").value==="cloud";$("cloud-fields")
 ["s-backend","s-cloud_provider","s-cloud_url"].forEach(id=>$(id).addEventListener("input",cloudFields));
 $("s-cloud_provider").addEventListener("change",()=>{if($("s-cloud_provider").value==="gemini"){const b=$("vars").querySelector("button");if(b)segPick($("vars"),b);variations=1}});
 function settingsNote(t,kind){const n=section==="generation"?$("gen-out"):$("check-out");n.hidden=!t;n.textContent=t;n.className="note "+(kind||"dim")}
-$("save-settings").onclick=async()=>{const b={};document.querySelectorAll("[id^=s-]").forEach(el=>{const k=el.id.slice(2);b[k]=el.type==="checkbox"?el.checked:(el.type==="number"?+el.value:el.value)});
+async function profileAction(action,create=false){
+  const select=$("cloud-profile"),id=create?"":select.value;let name;
+  if(action==="save"||action==="duplicate"){
+    name=prompt(action==="duplicate"?"Name for the copied server":"Server profile name",action==="duplicate"?`${select.selectedOptions[0]?.textContent||"Server"} copy`:(create?"New server":(select.selectedOptions[0]?.textContent||"New server")));
+    if(name===null)return;if(!name.trim()){settingsNote("Enter a server name.","bad");return}
+  }
+  if(action==="delete"&&!confirm("Remove this saved server and its saved credentials?"))return;
+  const body={action,id,name,expected_profile_id:loaded.cloud_profile_id};
+  if(action==="save"){
+    for(const key of ["cloud_provider","cloud_url","cloud_model","cloud_mask_mode"])body[key]=$("s-"+key).value;
+    body.request_timeout=+$("s-request_timeout").value;const key=$("cloud-key").value.trim();if(key)body.cloud_api_key=key;
+  }
+  try{await post("/api/cloud/profiles",body);await loadSettings();settingsNote("Server profiles updated.","ok")}catch(e){select.value=loaded.cloud_profile_id||"";settingsNote(e.message,"bad")}
+}
+$("cloud-profile").onchange=()=>profileAction("activate");
+$("profile-add").onclick=()=>profileAction("save",true);
+$("profile-save").onclick=()=>profileAction("save");
+$("profile-duplicate").onclick=()=>profileAction("duplicate");
+$("profile-remove").onclick=()=>profileAction("delete");
+$("save-settings").onclick=async()=>{const b={cloud_profile_id:loaded.cloud_profile_id};document.querySelectorAll("[id^=s-]").forEach(el=>{const k=el.id.slice(2);b[k]=el.type==="checkbox"?el.checked:(el.type==="number"?+el.value:el.value)});
   // what was not changed in this form is not sent: a page opened earlier never writes back an old
   // backend, service, address or model that was changed elsewhere since
-  for(const k of ["backend","cloud_provider","cloud_url","cloud_model"])if(b[k]===loaded[k])delete b[k];
+  for(const k of ["backend","cloud_provider","cloud_url","cloud_model","cloud_mask_mode","request_timeout"])if(b[k]===loaded[k])delete b[k];
   const key=$("cloud-key").value.trim();if(key)b.cloud_api_key=key;
   try{await post("/api/settings",b);await loadSettings();settingsNote("Settings saved.","ok")}catch(e){settingsNote(e.message,"bad")}};
 $("check").onclick=async()=>{settingsNote("Checking the AI engine (starting it takes about a minute)...","dim");try{const r=await post("/api/backend/check");settingsNote((r.ok?"Working: ":"Not working: ")+r.detail+(r.device?` on ${r.device}.`:".")+(r.note?" "+r.note:""),r.ok?"ok":"bad")}catch(e){settingsNote(e.message,"bad")}};

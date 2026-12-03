@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -31,6 +32,60 @@ SERVER_LOG_FILENAME = "comfyui.log"
 MODELS_CACHE_FILENAME = "models-cache.json"
 HUB_CACHE_FILENAME = "hub-cache.json"
 HUB_SELECTED_FILENAME = "hub-selected.json"
+
+
+CLOUD_PROFILE_FIELDS = (
+    "cloud_provider",
+    "cloud_url",
+    "cloud_model",
+    "cloud_api",
+    "cloud_mask_mode",
+    "cloud_api_key",
+    "cloud_key_for",
+    "request_timeout",
+)
+
+
+def _profile_text(value: object, label: str, maximum: int) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+        raise ValueError(f"{label} must be nonempty text of at most {maximum} characters.")
+    if any(ord(c) < 32 for c in value):
+        raise ValueError(f"{label} cannot contain control characters.")
+    return value.strip()
+
+
+def _validated_cloud_profiles(value: object) -> list[dict]:
+    """Load structured records without the scalar settings string coercion."""
+    if not isinstance(value, list):
+        raise ValueError("Cloud profiles must be a list.")
+    result, ids = [], set()
+    for record in value:
+        if not isinstance(record, dict):
+            raise ValueError("Cloud profile must be an object.")
+        item = {
+            "id": _profile_text(record.get("id"), "Profile ID", 64),
+            "name": _profile_text(record.get("name"), "Profile name", 100),
+        }
+        if item["id"] in ids:
+            raise ValueError("Duplicate cloud profile ID.")
+        ids.add(item["id"])
+        for key in CLOUD_PROFILE_FIELDS:
+            field_value = record.get(key)
+            if key == "request_timeout":
+                if type(field_value) is not int or field_value < 0:
+                    raise ValueError("Profile time limit must be a nonnegative integer.")
+            elif not isinstance(field_value, str):
+                raise ValueError(f"Profile {key} must be text.")
+            item[key] = field_value
+        for key, choices in (
+            ("cloud_provider", {"openrouter", "openai", "gemini"}),
+            ("cloud_api", {"images", "chat"}),
+            ("cloud_mask_mode", {"second_image", "overlay"}),
+        ):
+            if item[key] not in choices:
+                raise ValueError(f"Invalid profile {key}.")
+        result.append(item)
+    return result
 
 
 TIME_LIMIT_BELOW_ZERO = "Time limit: use 0 or more seconds. 0 lets OpenFill work it out for each job."
@@ -175,6 +230,8 @@ class Settings:
     # The service and address (scheme, host, port) the key was entered for (backends.cloud.key_scope).
     # The key is only ever sent where this still matches: changing either needs the key again.
     cloud_key_for: str = ""
+    cloud_profiles: list[dict] = field(default_factory=list, repr=False)
+    cloud_profile_id: str = ""
     # Not persisted: reads GEMINI_API_KEY / GOOGLE_API_KEY (used only for Google's own Gemini address).
     gemini_credentials: GeminiCredentials = field(
         default_factory=GeminiCredentials, repr=False, compare=False, metadata={"persist": False}
@@ -221,11 +278,22 @@ class Settings:
             return settings
         known = {f.name for f in fields(cls) if f.metadata.get("persist", True)}
         for key, value in data.items():
-            if key in known:
+            if key in known and key not in {"cloud_profiles", "cloud_profile_id"}:
                 try:
                     setattr(settings, key, _coerce(getattr(settings, key), value))
                 except (TypeError, ValueError):
                     pass
+        try:
+            profiles = _validated_cloud_profiles(data.get("cloud_profiles", []))
+            active = data.get("cloud_profile_id", "")
+            if profiles:
+                active = _profile_text(active, "Profile ID", 64)
+                if active not in {p["id"] for p in profiles}:
+                    raise ValueError("Unknown active cloud profile.")
+                settings.cloud_profiles, settings.cloud_profile_id = profiles, active
+        except ValueError as err:
+            settings.load_problem = f"Cloud profiles could not be read ({err}); the settings file is kept unchanged."
+            settings._protected_path = str(path)
         return settings
 
     def _move_aside(self, path: Path) -> None:
@@ -271,6 +339,8 @@ class Settings:
             raise OSError(f"not saving: '{path}' could not be read and was not backed up, so it is kept as it is")
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
+        if self.cloud_profiles:
+            self.sync_cloud_profile()
         data = {f.name: getattr(self, f.name) for f in fields(self) if f.metadata.get("persist", True)}
         text = json.dumps(data, indent=2) + "\n"
         # Created owner-only from the start (the file holds the Hugging Face token and the
@@ -327,6 +397,103 @@ class Settings:
         if cleaned:
             self.cloud_api_key = cleaned
             self.cloud_key_for = key_scope(provider, url)
+
+    def _cloud_profile_snapshot(self) -> dict:
+        return {key: getattr(self, key) for key in CLOUD_PROFILE_FIELDS}
+
+    def _ensure_cloud_profiles(self) -> None:
+        if not self.cloud_profiles:
+            # Stable across reloads before the lazy migration is first saved. No secret
+            # contributes to the ID; uniqueness is needed only within this settings file.
+            profile_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "openfill:legacy-cloud-profile"))
+            self.cloud_profiles = [{"id": profile_id, "name": "Current service", **self._cloud_profile_snapshot()}]
+            self.cloud_profile_id = profile_id
+
+    def _cloud_profile(self, profile_id: str) -> dict:
+        profile_id = _profile_text(profile_id, "Profile ID", 64)
+        profile = next((p for p in self.cloud_profiles if p["id"] == profile_id), None)
+        if profile is None:
+            raise ValueError("Unknown cloud profile ID.")
+        return profile
+
+    def sync_cloud_profile(self) -> None:
+        """Capture the active flat settings, replacing records rather than mutating them."""
+        if not self.cloud_profiles:
+            return
+        self._cloud_profile(self.cloud_profile_id)
+        self.cloud_profiles = [
+            dict(p, **self._cloud_profile_snapshot()) if p["id"] == self.cloud_profile_id else dict(p)
+            for p in self.cloud_profiles
+        ]
+
+    def cloud_profile_list(self) -> list[dict]:
+        """Independent metadata records, with no saved keys or credential scope."""
+        from urllib.parse import urlsplit, urlunsplit
+
+        self._ensure_cloud_profiles()
+        rows = []
+        for p in self.cloud_profiles:
+            row = {
+                k: v
+                for k, v in p.items()
+                if k in {"id", "name", *CLOUD_PROFILE_FIELDS} and k not in {"cloud_api_key", "cloud_key_for"}
+            }
+            # Addresses can contain pasted credentials: never return those in the list.
+            try:
+                parts = urlsplit(row["cloud_url"])
+                row["cloud_url"] = urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+            except ValueError:
+                row["cloud_url"] = ""
+            rows.append(row)
+        return rows
+
+    def save_cloud_profile(self, name: str, profile_id: str = "") -> str:
+        """Name a snapshot of the flat runtime settings and make it active."""
+        name = _profile_text(name, "Profile name", 100)
+        if not isinstance(profile_id, str):
+            raise ValueError("Profile ID must be text.")
+        if profile_id:
+            self._cloud_profile(profile_id)  # fail before changing anything
+        else:
+            self._ensure_cloud_profiles()
+            profile_id = str(uuid.uuid4())
+        record = {"id": profile_id, "name": name, **self._cloud_profile_snapshot()}
+        _validated_cloud_profiles([record])
+        self.cloud_profiles = [dict(p) for p in self.cloud_profiles if p["id"] != profile_id] + [record]
+        self.cloud_profile_id = profile_id
+        return profile_id
+
+    def activate_cloud_profile(self, profile_id: str) -> None:
+        chosen = dict(self._cloud_profile(profile_id))
+        self.sync_cloud_profile()
+        if profile_id == self.cloud_profile_id:
+            return
+        for key in CLOUD_PROFILE_FIELDS:
+            setattr(self, key, chosen[key])
+        self.cloud_profile_id = profile_id
+
+    def duplicate_cloud_profile(self, profile_id: str, name: str) -> str:
+        name = _profile_text(name, "Profile name", 100)
+        source = dict(self._cloud_profile(profile_id))
+        if profile_id == self.cloud_profile_id:
+            source.update(self._cloud_profile_snapshot())
+        new_id = str(uuid.uuid4())
+        self.sync_cloud_profile()
+        self.cloud_profiles = [dict(p) for p in self.cloud_profiles] + [dict(source, id=new_id, name=name)]
+        self.activate_cloud_profile(new_id)
+        return new_id
+
+    def delete_cloud_profile(self, profile_id: str) -> None:
+        self._cloud_profile(profile_id)
+        if len(self.cloud_profiles) <= 1:
+            raise ValueError("Keep at least one cloud profile.")
+        remaining = [dict(p) for p in self.cloud_profiles if p["id"] != profile_id]
+        if profile_id == self.cloud_profile_id:
+            chosen = remaining[0]  # stable list order
+            for key in CLOUD_PROFILE_FIELDS:
+                setattr(self, key, chosen[key])
+            self.cloud_profile_id = chosen["id"]
+        self.cloud_profiles = remaining
 
     def _saved_cloud_key_matches(self) -> bool:
         from .backends.cloud import key_scope

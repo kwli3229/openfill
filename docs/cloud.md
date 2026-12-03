@@ -4,6 +4,20 @@ OpenFill runs on your own computer by default, and nothing about that changes. I
 
 **Live vs. stand-in testing.** OpenRouter and OpenAI-compatible remain tested only against a local stand-in server (and in real GIMP 3.2.8 against that stand-in). Google Gemini (`gemini-3.1-flash-image`) was tested live against Google's API from PhotoCraft on Windows 11 (`Check`, free-tier `429` quota handling, and `Fill` with both `second_image` and `overlay` mask modes), while all retry and error paths are covered against the local stand-in server (Gemini is in the PhotoCraft panel and companion only). If you try any cloud service, please tell me what happens, good or bad, in an [issue](https://github.com/beckettharriman/openfill/issues).
 
+## Tailscale and private HTTP endpoints
+
+HTTP endpoints on loopback, private networks and the shared IPv4 range `100.64.0.0/10` are accepted. The shared range includes Tailscale IPv4 addresses; Tailscale IPv6 addresses are already covered by private IPv6 handling. Names such as `ymarch` and MagicDNS names are accepted only when every resolved address meets this policy. A public address mixed into the DNS answer is rejected.
+
+For example, an OpenAI-compatible server can use `http://ymarch:3333/v1`. The address range alone does not prove that traffic is encrypted: Tailscale supplies transport encryption when it carries the connection; other uses of shared address space may not. Public HTTP endpoints remain rejected.
+
+## Saved server profiles
+
+PhotoCraft's Engine settings provide a **Saved server** selector. **Add** saves the current form as a new named profile; **Save profile** updates the selected profile; **Duplicate** copies its saved settings; **Remove** deletes it. At least one profile is retained. Save edits before switching to another saved server.
+
+Profiles retain the service, address, model, time limit, provider options and destination-bound credentials. Duplicating copies saved credentials for the same address. Keys are never returned to the browser or displayed in fields. Existing cloud settings migrate into **Current service**.
+
+For a custom endpoint, choose **OpenAI-compatible**, enter the API base URL (usually ending in `/v1`) and model ID, then save the profile. Edits use a source image plus a separate PNG mask, with transparent mask pixels identifying the area to edit. Profiles preserve the existing authentication and transport requirements; they do not introduce alternative mask encodings or an asynchronous server protocol.
+
 ## What gets sent, and when
 
 - **Nothing is sent unless you pick the cloud.** "Where images are made" is a setting with a clear choice: This computer (the default) or Cloud service. While This computer is picked, OpenFill never contacts the cloud service, even if a key is saved.

@@ -174,7 +174,11 @@ def _local_ip(text: str) -> bool:
         ip = ipaddress.ip_address(text.split("%", 1)[0])
     except ValueError:
         return False
-    return ip.is_loopback or ip.is_private or ip.is_link_local
+    # Tailscale uses RFC 6598 shared IPv4 space, which ipaddress deliberately
+    # does not classify as private. Treat it as local for endpoint policy;
+    # membership alone does not establish that a connection uses Tailscale.
+    shared = isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.IPv4Network("100.64.0.0/10")
+    return ip.is_loopback or ip.is_private or ip.is_link_local or shared
 
 
 def _resolves_only_locally(host: str) -> bool:
